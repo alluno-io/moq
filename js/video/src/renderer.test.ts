@@ -46,7 +46,13 @@ class FakeCanvas extends EventTarget {
 	}
 }
 
-type DeviceOptions = { importThrows?: boolean; importInvalid?: boolean; calibration?: number[] };
+type DeviceOptions = {
+	importThrows?: boolean;
+	importInvalid?: boolean;
+	calibration?: number[];
+	// The device is lost as soon as a canvas of its own hands out a texture to present.
+	presentLoses?: boolean;
+};
 
 function half(value: number): number {
 	const bits = new Uint32Array(new Float32Array([value]).buffer)[0];
@@ -155,7 +161,30 @@ class FakeDevice {
 	queue = {
 		writeBuffer: (_buffer: unknown, _offset: number, data: Float32Array) => this.writes.push(data),
 		submit: () => {},
+		onSubmittedWorkDone: async () => {},
 	};
+}
+
+// An offscreen canvas whose WebGPU context presents on the device it was configured with.
+class FakeOffscreenCanvas {
+	static extended = true;
+
+	getContext() {
+		let config: GPUCanvasConfiguration | undefined;
+		return {
+			configure: (next: GPUCanvasConfiguration) => {
+				config = next;
+			},
+			getConfiguration: () =>
+				FakeOffscreenCanvas.extended ? config : { ...config, toneMapping: { mode: "standard" } },
+			getCurrentTexture: () => {
+				const device = config?.device as unknown as FakeDevice | undefined;
+				if (device?.options.presentLoses) device.lose();
+				return { createView: () => ({}) };
+			},
+			unconfigure: () => {},
+		};
+	}
 }
 
 type AdapterOptions = { fallback?: boolean; legacyFallback?: boolean; deviceThrows?: boolean; device?: DeviceOptions };
@@ -164,9 +193,11 @@ class Gpu {
 	adapters: (AdapterOptions | null)[] = [];
 	devices: FakeDevice[] = [];
 	requests = 0;
+	asked: (GPURequestAdapterOptions | undefined)[] = [];
 
-	async requestAdapter() {
+	async requestAdapter(asked?: GPURequestAdapterOptions) {
 		this.requests++;
+		this.asked.push(asked);
 		const options = this.adapters.length > 1 ? this.adapters.shift() : this.adapters[0];
 		if (!options) return null;
 		return {
@@ -411,6 +442,78 @@ describe("Renderer", () => {
 		expect(canvas.unconfigured).toBe(1);
 	});
 
+	describe("a device that cannot present", () => {
+		beforeEach(() => {
+			FakeOffscreenCanvas.extended = true;
+			stub(globalThis, "OffscreenCanvas", FakeOffscreenCanvas);
+		});
+
+		it("keeps the default adapter whose device lives through a present", async () => {
+			gpu.adapters = [{}];
+			const canvas = new FakeCanvas();
+			const renderer = create(canvas);
+			try {
+				await settle();
+				expect(canvas.kind).toBe("webgpu");
+				expect(gpu.asked).toEqual([undefined]);
+				expect(paint()).toBe(1);
+				expect(gpu.devices[0].draws).toBe(1);
+			} finally {
+				renderer.close();
+			}
+		});
+
+		it("takes the low-power adapter when the default one loses its device at the first present", async () => {
+			gpu.adapters = [{ device: { presentLoses: true } }, {}];
+			const canvas = new FakeCanvas();
+			const renderer = create(canvas);
+			try {
+				await settle();
+				expect(gpu.asked).toEqual([undefined, { powerPreference: "low-power" }]);
+				expect(gpu.devices).toHaveLength(2);
+				expect(gpu.devices[0].destroyed).toBe(true);
+				expect(canvas.kind).toBe("webgpu");
+				expect(paint()).toBe(1);
+				expect(gpu.devices[1].draws).toBe(1);
+				expect(renderer.out.painted.peek()).toBe(1);
+				expect(renderer.out.error.peek()).toBeUndefined();
+			} finally {
+				renderer.close();
+			}
+		});
+
+		it("falls back to Canvas2D when every adapter loses its device at the first present", async () => {
+			gpu.adapters = [{ device: { presentLoses: true } }];
+			const canvas = new FakeCanvas();
+			const renderer = create(canvas);
+			try {
+				await settle();
+				expect(gpu.asked).toEqual([undefined, { powerPreference: "low-power" }]);
+				expect(gpu.devices.every((device) => device.destroyed)).toBe(true);
+				expect(canvas.kind).toBe("2d");
+				expect(paint()).toBe(1);
+				expect(canvas.draws).toHaveLength(1);
+				expect(renderer.out.painted.peek()).toBe(1);
+			} finally {
+				renderer.close();
+			}
+		});
+
+		it('reports NotSupportedError for "webgpu" when no adapter presents', async () => {
+			gpu.adapters = [{ device: { presentLoses: true } }];
+			const canvas = new FakeCanvas();
+			const renderer = create(canvas, "webgpu");
+			try {
+				await settle();
+				expect(canvas.kind).toBeUndefined();
+				expect(renderer.out.error.peek()?.name).toBe("NotSupportedError");
+				expect(renderer.out.error.peek()?.message).toContain("lost at its first present");
+			} finally {
+				renderer.close();
+			}
+		});
+	});
+
 	const fallbacks: [string, () => void][] = [
 		["navigator.gpu is missing", () => stub(navigator, "gpu", undefined)],
 		["there is no adapter", () => (gpu.adapters = [null])],
@@ -637,24 +740,8 @@ describe("Renderer", () => {
 			gpu.adapters = [{ device: { calibration: options.calibration ?? SIGNAL } }];
 			display = new FakeQuery(options.display ?? true);
 			stub(globalThis, "matchMedia", () => display);
-			const extended = options.extended ?? true;
-			stub(
-				globalThis,
-				"OffscreenCanvas",
-				class {
-					getContext() {
-						let config: GPUCanvasConfiguration | undefined;
-						return {
-							configure: (next: GPUCanvasConfiguration) => {
-								config = next;
-							},
-							getConfiguration: () =>
-								extended ? config : { ...config, toneMapping: { mode: "standard" } },
-							unconfigure: () => {},
-						};
-					}
-				},
-			);
+			FakeOffscreenCanvas.extended = options.extended ?? true;
+			stub(globalThis, "OffscreenCanvas", FakeOffscreenCanvas);
 			if (options.element ?? true) stub(globalThis, "HTMLCanvasElement", FakeCanvas);
 		}
 

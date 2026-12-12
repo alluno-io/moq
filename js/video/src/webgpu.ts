@@ -66,15 +66,32 @@ const PQ_COLOR_SPACE = {
 type LegacyAdapter = GPUAdapter & { isFallbackAdapter?: boolean };
 
 /**
- * Check WebGPU can render a `VideoFrame`, and return the device it used.
+ * Check WebGPU can render a `VideoFrame` to a canvas, and return the device it used.
  *
- * Resolves with a reason string when any check fails, so `"auto"` can log why it fell back.
+ * The default adapter is tried first and the low-power one after it: on a computer with two
+ * graphics cards the default can be the one whose pictures the browser cannot show, which loses
+ * the device at its first present.
+ *
+ * Resolves with a reason string when every check fails, so `"auto"` can log why it fell back.
  */
 export async function probe(): Promise<GPUDevice | string> {
 	if (!navigator.gpu) return "navigator.gpu is missing";
 
-	const adapter = await navigator.gpu.requestAdapter();
-	if (!adapter) return "no adapter";
+	let reason = "no adapter";
+	for (const options of [undefined, { powerPreference: "low-power" } as const]) {
+		const adapter = await navigator.gpu.requestAdapter(options);
+		if (!adapter) continue;
+
+		const device = await usable(adapter);
+		if (typeof device !== "string") return device;
+		reason = device;
+	}
+
+	return reason;
+}
+
+// A device of `adapter` that imports a `VideoFrame` and lives through a present, or why not.
+async function usable(adapter: GPUAdapter): Promise<GPUDevice | string> {
 	if (adapter.info?.isFallbackAdapter ?? (adapter as LegacyAdapter).isFallbackAdapter) {
 		return "the adapter is a software fallback";
 	}
@@ -104,7 +121,47 @@ export async function probe(): Promise<GPUDevice | string> {
 		return `importExternalTexture(VideoFrame) failed: ${thrown ?? invalid?.message}`;
 	}
 
+	const lost = await lostAtPresent(device);
+	if (lost !== undefined) {
+		device.destroy();
+		return `the device was lost at its first present: ${lost}`;
+	}
+
 	return device;
+}
+
+// Present once on a canvas of the device's own, and say why the device was lost by it, if it was.
+async function lostAtPresent(device: GPUDevice): Promise<string | undefined> {
+	if (typeof OffscreenCanvas === "undefined") return undefined;
+	const context = new OffscreenCanvas(1, 1).getContext("webgpu") as GPUCanvasContext | null;
+	if (!context) return undefined;
+
+	try {
+		context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: "opaque" });
+		const encoder = device.createCommandEncoder();
+		encoder
+			.beginRenderPass({
+				colorAttachments: [
+					{
+						view: context.getCurrentTexture().createView(),
+						clearValue: { r: 0, g: 0, b: 0, a: 1 },
+						loadOp: "clear",
+						storeOp: "store",
+					},
+				],
+			})
+			.end();
+		device.queue.submit([encoder.finish()]);
+
+		// The loss is reported in the order it happened, so it is in by the time a later answer is.
+		await device.queue.onSubmittedWorkDone();
+		const lost = await Promise.race([device.lost, device.queue.onSubmittedWorkDone()]);
+		return lost ? lost.message || lost.reason : undefined;
+	} catch (err) {
+		return String(err);
+	} finally {
+		context.unconfigure();
+	}
 }
 
 /** How a device imports PQ video, and whether a canvas on it can present extended range. */
