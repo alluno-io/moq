@@ -32,6 +32,8 @@ import type { Source } from "./source";
 // The amount of time to wait before considering the video to be buffering.
 const BUFFERING = Milli(500);
 
+const CATCH_UP = Milli(300);
+
 // Bounded in-place recovery for video decode errors: instead of tearing the track
 // down on the first error (a permanent freeze), the decoder reconfigures and
 // resubscribes, resuming at the next keyframe group. Gives up after the `recover`
@@ -92,6 +94,9 @@ export interface Stats {
 
 	/** Number of decoded frames dropped as late or stale instead of rendered. */
 	droppedCount?: number;
+
+	/** Number of times decoding fell behind, dropped its queue and skipped to the next keyframe. */
+	caughtUp?: number;
 }
 
 type DecoderOutput = {
@@ -506,6 +511,9 @@ class DecoderTrack {
 	// The playhead moved and the next decoded frame decides whether the decoder resets.
 	#resetPending = false;
 
+	#queued: { timestamp: number; arrival: Milli }[] = [];
+	#skipping = false;
+
 	#hardwareAcceleration?: HardwareAcceleration;
 	#decrypt?: Container.FrameDecrypt;
 
@@ -543,10 +551,48 @@ class DecoderTrack {
 
 	#markDropped(): void {
 		this.stats.update((current) => ({
+			...current,
 			frameCount: current?.frameCount ?? 0,
 			bytesReceived: current?.bytesReceived ?? 0,
 			droppedCount: (current?.droppedCount ?? 0) + 1,
 		}));
+	}
+
+	#catchUp(decoder: VideoDecoder, frame: { timestamp: Micro; keyframe: boolean; arrival: Milli }): boolean {
+		if (this.#skipping) {
+			if (!frame.keyframe) return true;
+			this.#skipping = false;
+			return false;
+		}
+		const oldest = this.#queued[0];
+		if (!oldest) return false;
+		const limit = Math.max(CATCH_UP, this.sync.out.maxDelay.peek());
+		if (Nano.toMilli(Nano(now())) - oldest.arrival <= limit) return false;
+		this.#queued = [];
+		this.#buffered.set([]);
+		if (decoder.state === "configured") {
+			decoder.reset();
+			this.#configure(decoder);
+		}
+		this.stats.update((current) => ({
+			...current,
+			frameCount: current?.frameCount ?? 0,
+			bytesReceived: current?.bytesReceived ?? 0,
+			caughtUp: (current?.caughtUp ?? 0) + 1,
+		}));
+		if (frame.keyframe) return false;
+		this.#skipping = true;
+		return true;
+	}
+
+	#submit(decoder: VideoDecoder, chunk: EncodedVideoChunk, arrival: Milli): void {
+		this.#queued.push({ timestamp: chunk.timestamp, arrival });
+		decoder.decode(chunk);
+	}
+
+	#decodedOut(timestamp: number): void {
+		const at = this.#queued.findIndex((queued) => queued.timestamp === timestamp);
+		if (at >= 0) this.#queued.splice(0, at + 1);
 	}
 
 	// Reorders groups and frames up to the shared max delay. A rendition switch is not a cold start:
@@ -575,9 +621,12 @@ class DecoderTrack {
 		});
 		if (!sub) return;
 
+		this.#queued = [];
+		this.#skipping = false;
 		const decoder = new VideoDecoder({
 			output: async (frame: VideoFrame) => {
 				try {
+					this.#decodedOut(frame.timestamp);
 					const timestamp = Milli.fromMicro(frame.timestamp as Micro);
 					if (timestamp < (this.timestamp.peek() ?? 0)) {
 						// Late frame, don't render it.
@@ -716,6 +765,7 @@ class DecoderTrack {
 				const stale = latest !== undefined && next.group < latest;
 				const accepted = !stale && recovery.accept(frame);
 				this.stats.update((current) => ({
+					...current,
 					frameCount: (current?.frameCount ?? 0) + (accepted ? 1 : 0),
 					bytesReceived: (current?.bytesReceived ?? 0) + frame.payload.byteLength,
 					droppedCount: current?.droppedCount ?? 0,
@@ -724,6 +774,12 @@ class DecoderTrack {
 
 				// Classify ingress before decoder backpressure changes the delivery clock.
 				this.sync.received(Milli.fromMicro(frame.timestamp as Micro), frame.arrival);
+
+				if (this.#catchUp(decoder, frame)) {
+					this.#markDropped();
+					previous = undefined;
+					continue;
+				}
 
 				const chunk = new EncodedVideoChunk({
 					type: frame.keyframe ? "key" : "delta",
@@ -744,7 +800,7 @@ class DecoderTrack {
 
 				latest = next.group;
 				this.#resetAtKeyframe(decoder, frame.keyframe);
-				decoder.decode(chunk);
+				this.#submit(decoder, chunk, frame.arrival);
 				if (!this.sync.playing.peek()) await this.#waitStartup(effect);
 			}
 		});
@@ -802,6 +858,7 @@ class DecoderTrack {
 				const stale = latest !== undefined && next.group < latest;
 				const accepted = !stale && recovery.accept(frame);
 				this.stats.update((current) => ({
+					...current,
 					frameCount: (current?.frameCount ?? 0) + (accepted ? 1 : 0),
 					bytesReceived: (current?.bytesReceived ?? 0) + frame.payload.byteLength,
 					droppedCount: current?.droppedCount ?? 0,
@@ -810,6 +867,12 @@ class DecoderTrack {
 
 				// Classify ingress before decoder backpressure changes the delivery clock.
 				this.sync.received(Milli.fromMicro(frame.timestamp), frame.arrival);
+
+				if (this.#catchUp(decoder, frame)) {
+					this.#markDropped();
+					previous = undefined;
+					continue;
+				}
 
 				// Track decode buffer (see #runLegacy: bridge only when no gap or end came between,
 				// never on group adjacency, which proves nothing about the timeline).
@@ -822,12 +885,14 @@ class DecoderTrack {
 				if (decoder.state === "closed") break;
 				latest = next.group;
 				this.#resetAtKeyframe(decoder, frame.keyframe);
-				decoder.decode(
+				this.#submit(
+					decoder,
 					new EncodedVideoChunk({
 						type: frame.keyframe ? "key" : "delta",
 						data: frame.payload,
 						timestamp: frame.timestamp,
 					}),
+					frame.arrival,
 				);
 				if (!this.sync.playing.peek()) await this.#waitStartup(effect);
 			}
@@ -881,6 +946,7 @@ class DecoderTrack {
 		this.#resetPending = false;
 		// A closed decoder throws on reset.
 		if (!keyframe || decoder.state === "closed") return;
+		this.#queued = [];
 		decoder.reset();
 		this.#configure(decoder);
 	}
