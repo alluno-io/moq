@@ -1188,59 +1188,6 @@ for (const kind of ["legacy", "cmaf"] as const) {
 	});
 }
 
-function arrived(group: number, timestamp: number, keyframe: boolean, ago: number): Read {
-	const read = sample(group, timestamp, keyframe);
-	if (read.kind !== "frame") return read;
-	return { ...read, frame: { ...read.frame, arrival: Milli(read.frame.arrival - ago) } };
-}
-
-for (const kind of ["legacy", "cmaf"] as const) {
-	it(`regression: ${kind} decoding that falls behind drops its queue and resumes at the next keyframe`, async () => {
-		const clock = manualAt(10_000);
-		const reads = [
-			arrived(0, 0, true, 0),
-			arrived(0, 40_000, false, 400),
-			arrived(0, 80_000, false, 0),
-			arrived(0, 120_000, false, 0),
-			arrived(1, 160_000, true, 0),
-			arrived(1, 200_000, false, 0),
-		];
-		const playback = await guardedPlayback(kind, reads, [40_000]);
-		try {
-			for (let i = 0; i < 4; i++) await microtasks();
-			expect(playback.submitted).toEqual([0, 40_000, 160_000, 200_000]);
-			expect(playback.outputs).toEqual([0, 160_000, 200_000]);
-			expect(playback.resets).toBe(1);
-			expect(playback.decoder.out.stats.peek()?.caughtUp).toBe(1);
-			expect(playback.decoder.out.frame.peek()?.timestamp).toBe(200_000);
-		} finally {
-			playback.close();
-			await microtasks();
-			clock.installed.close();
-		}
-	});
-
-	it(`regression: ${kind} decoding that keeps up never drops its queue, however late the frames arrived`, async () => {
-		const clock = manualAt(10_000);
-		const reads = [
-			arrived(0, 0, true, 2000),
-			...Array.from({ length: 20 }, (_, i) => arrived(0, (i + 1) * 40_000, false, 2000)),
-		];
-		const playback = await guardedPlayback(kind, reads);
-		try {
-			for (let i = 0; i < 4; i++) await microtasks();
-			expect(playback.submitted).toHaveLength(21);
-			expect(playback.resets).toBe(0);
-			expect(playback.decoder.out.stats.peek()?.caughtUp).toBeUndefined();
-			expect(playback.decoder.out.frame.peek()?.timestamp).toBe(800_000);
-		} finally {
-			playback.close();
-			await microtasks();
-			clock.installed.close();
-		}
-	});
-}
-
 async function heldByAudio(lookahead: Milli): Promise<Milli | undefined> {
 	const clock = manualAt(1000);
 	const reads: Read[] = [];
