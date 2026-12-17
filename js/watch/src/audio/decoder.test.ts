@@ -1470,3 +1470,102 @@ it.each([false, true])("releases shared startup across a hole in queued audio (C
 		installed.close();
 	}
 });
+
+// A decoder that stamps every output from the first input since its last reset, as Chrome's does.
+function chromeCodec() {
+	const state = { submitted: [] as number[], resets: 0 };
+	class Chrome {
+		state = "configured";
+		readonly init: AudioDecoderInit;
+		#base?: number;
+		#count = 0;
+		constructor(init: AudioDecoderInit) {
+			this.init = init;
+			codecErrors.push(init.error);
+			codecs++;
+		}
+		configure() {}
+		reset() {
+			state.resets++;
+			this.#base = undefined;
+			this.#count = 0;
+		}
+		decode(chunk: { timestamp: number }) {
+			state.submitted.push(chunk.timestamp);
+			this.#base ??= chunk.timestamp;
+			const stamp = this.#base + this.#count * 20_000;
+			this.#count++;
+			this.init.output(new FakeData(stamp) as unknown as AudioData);
+		}
+		close() {
+			this.state = "closed";
+		}
+	}
+	Object.defineProperty(globalThis, "AudioDecoder", { configurable: true, value: Chrome });
+	return state;
+}
+
+for (const cmaf of [false, true]) {
+	it(`regression: ${cmaf ? "CMAF" : "legacy"} sound after the host's sound clock jumps ahead plays at its own time, not straight after the sound before it`, async () => {
+		const codec = chromeCodec();
+		const playback = await play(Milli(100), false, cmaf);
+		try {
+			const before = await playback.play(6);
+			frameTimestamp += 1_000_000;
+			const after = await playback.play(3);
+			const inserted = playback.inserted();
+			for (const timestamp of after) expect(inserted).toContain(timestamp);
+			expect(Math.min(...inserted.filter((t) => t > (before.at(-1) ?? 0)))).toBeGreaterThanOrEqual(after[0] ?? 0);
+			expect(codec.resets).toBeGreaterThan(0);
+		} finally {
+			playback.close();
+			await microtasks();
+		}
+	});
+}
+
+// The container drops the head groups that fall past the max delay, so when an older group gets
+// through first, the head reaches the decoder with a hole between it and the live edge.
+for (const cmaf of [false, true]) {
+	it(`regression: ${cmaf ? "CMAF" : "legacy"} sound joined across a hole in the subscription head plays at its own time`, async () => {
+		const codec = chromeCodec();
+		const playback = await play(Milli(100), true, cmaf);
+		try {
+			for (const [ms, group] of [
+				[700, 35],
+				[0, 0],
+				[720, 36],
+				[740, 37],
+				[760, 38],
+				[780, 39],
+				[800, 40],
+			] as const) {
+				frameTimestamp = (ms - 20) * 1000;
+				playback.push({ ...frame(), group });
+				await microtasks();
+			}
+			const inserted = playback.inserted();
+			expect(inserted).toContain(700_000);
+			expect(inserted.filter((t) => t > 0 && t < 700_000)).toEqual([]);
+			expect(codec.resets).toBeGreaterThan(0);
+		} finally {
+			playback.close();
+			await microtasks();
+		}
+	});
+}
+
+it("keeps decoding through a step of one missing frame", async () => {
+	const codec = chromeCodec();
+	const playback = await play(Milli(100));
+	try {
+		await playback.play(6);
+		frameTimestamp += 20_000;
+		await playback.play(3);
+		expect(codec.resets).toBe(0);
+		expect(codec.submitted).toHaveLength(9);
+	} finally {
+		playback.close();
+		await microtasks();
+	}
+});

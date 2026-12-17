@@ -31,6 +31,8 @@ import { Terminal } from "./terminal";
 
 type FrameRead = Extract<Container.Read, { kind: "frame" }>;
 
+const JUMP = Micro.fromMilli(Milli(100));
+
 type Queued = {
 	newest: Micro | undefined;
 	buffered: Container.BufferedRanges;
@@ -166,6 +168,8 @@ export class Decoder {
 
 	// Fans received frames out to open `arrivals()` handles; retains nothing without one.
 	#arrivals = new ArrivalProducer();
+
+	#expected?: number;
 
 	#signals = new Effect();
 	#failed?: Failure;
@@ -528,6 +532,7 @@ export class Decoder {
 			const loaded = await Util.Libav.polyfill();
 			if (!loaded) return; // cancelled
 
+			this.#expected = undefined;
 			const decoder = new AudioDecoder({
 				output: (data) => this.#emit(data),
 				error: (error) => failure.set(error),
@@ -561,6 +566,7 @@ export class Decoder {
 			for (;;) {
 				const next = await nextMedia(consumer);
 				if (next?.kind !== "frame") {
+					this.#expected = undefined;
 					// The track ending, or a gap or end, cuts a held head short.
 					if (!(await play(order.flush()))) return;
 					if (!next) break;
@@ -633,6 +639,7 @@ export class Decoder {
 			const loaded = await Util.Libav.polyfill();
 			if (!loaded) return; // cancelled
 
+			this.#expected = undefined;
 			const decoder = new AudioDecoder({
 				output: (data) => this.#emit(data),
 				error: (error) => failure.set(error),
@@ -660,6 +667,7 @@ export class Decoder {
 			for (;;) {
 				const next = await nextMedia(consumer);
 				if (next?.kind !== "frame") {
+					this.#expected = undefined;
 					// The track ending, or a gap or end, cuts a held head short.
 					if (!(await play(order.flush()))) return;
 					if (!next) break;
@@ -701,13 +709,17 @@ export class Decoder {
 		reads: FrameRead[],
 	): Promise<boolean> {
 		for (const read of reads) {
-			if (this.#onRead(read)) {
+			const jump = this.#jump(read.frame.timestamp);
+			const jumped = jump !== undefined && this.#onRead(jump);
+			if (this.#onRead(read) || jumped) {
 				decoder.reset();
 				decoder.configure(config);
 				order.reset();
 			}
 			if (!order.admit(read)) continue;
 			if (!(await this.#decode(effect, decoder, read.frame))) return false;
+			const duration = packetDuration(config.codec, read.frame);
+			this.#expected = duration === undefined ? undefined : read.frame.timestamp + Micro.fromMilli(duration);
 		}
 		return true;
 	}
@@ -735,6 +747,12 @@ export class Decoder {
 			}),
 		);
 		return true;
+	}
+
+	#jump(timestamp: number): Extract<Container.Read, { kind: "gap" }> | undefined {
+		const expected = this.#expected;
+		if (expected === undefined || timestamp - expected <= JUMP) return undefined;
+		return { kind: "gap", timestamp: Micro(expected), duration: Micro(timestamp - expected) };
 	}
 
 	// A buffered subscription holds its head until it runs past the floor, which playback waits for
