@@ -10,6 +10,8 @@ export interface Target {
 	frame?: Milli;
 	/** The catalog `delay`: how far this rendition trails the broadcast's others, if any. */
 	delay?: Milli;
+	/** How much of a late arrival the player covers without waiting for it, taken off the measured term. */
+	cover?: Milli;
 }
 
 /**
@@ -22,7 +24,8 @@ export interface Target {
  * doc/concept/audio-jitter.md.
  */
 export function target(props: Target): Milli {
-	const floored = Math.max(props.measured, props.advertised ?? Milli.zero);
+	const measured = Math.max(Math.min(props.measured, BUCKET), props.measured - (props.cover ?? Milli.zero));
+	const floored = Math.max(measured, props.advertised ?? Milli.zero);
 	return Milli(floored + (props.frame ?? Milli.zero) + (props.delay ?? Milli.zero));
 }
 
@@ -32,6 +35,11 @@ export function target(props: Target): Milli {
  * The measured term saturates at 100 buckets of 20 ms, so a frame later than this adds nothing.
  */
 export const AUTO_MAX_DELAY = 2000 as Milli;
+
+const BUCKET = 20;
+
+/** How much of a late arrival the live ring covers from the audio before it: one bucket. */
+export const COVER = Milli(BUCKET);
 
 // An AudioWorkletProcessor renders in fixed 128-sample quanta, so a ring shallower than one can
 // never be read from.

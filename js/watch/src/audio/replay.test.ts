@@ -134,6 +134,22 @@ describe("replay at auto", () => {
 		// Five frames flushed at once: 80 ms of spread to cover, plus one frame.
 		expect(await settled(60, (i) => 30 + (4 - (i % 5)) * 20)).toBeGreaterThanOrEqual(100);
 	});
+
+	it("regression: live playback holds one bucket less than it measures, since the ring covers that much", async () => {
+		const flush = (i: number) => 30 + (4 - (i % 5)) * 20;
+		expect(await settled(60, flush)).toBe(100);
+		const trace = paced(60, flush);
+		const last = Math.max(...trace.map((arrival) => arrival.at));
+		let started = false;
+		let short = 0;
+		const options: Options = { rate: RATE, config: CONFIG, delay: "auto", duration: observed(60) };
+		for await (const { at, output, stalled } of replay(trace, options)) {
+			const filled = output.findLastIndex((v) => v !== 0) + 1;
+			if (started && at <= last && (stalled || filled < QUANTUM)) short++;
+			if (filled > 0) started = true;
+		}
+		expect(short).toBe(0);
+	});
 });
 
 describe("ingress diagnostics", () => {

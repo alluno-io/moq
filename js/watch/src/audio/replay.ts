@@ -25,7 +25,7 @@ import { type Arrival as Diagnostic, gap } from "../arrivals";
 import { type Delay, Sync } from "../sync";
 import { Backpressure } from "./buffer";
 import { frameDuration } from "./config";
-import { target } from "./latency";
+import { COVER, target } from "./latency";
 import { AudioRingBuffer } from "./ring-buffer";
 import { Terminal } from "./terminal";
 
@@ -146,6 +146,7 @@ export async function* replay(trace: Arrival[], options: Options): AsyncGenerato
 			advertised: config.jitter !== undefined ? Milli(config.jitter) : undefined,
 			frame: effect.get(frame),
 			delay: config.delay !== undefined ? Milli(config.delay) : undefined,
+			cover: COVER,
 		}),
 	);
 	signals.cleanup(sync.register(playout));

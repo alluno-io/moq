@@ -21,6 +21,13 @@ describe("target", () => {
 	it("is the measured term alone when nothing else is known", () => {
 		expect(target({ measured: ms(100) })).toBe(ms(100));
 	});
+
+	it("regression: a player that covers late audio takes the cover off the measured term, never below one bucket", () => {
+		expect(target({ measured: ms(120), frame: ms(20), cover: ms(20) })).toBe(ms(120));
+		expect(target({ measured: ms(20), frame: ms(20), cover: ms(20) })).toBe(ms(40));
+		expect(target({ measured: ms(30), frame: ms(20), cover: ms(20) })).toBe(ms(40));
+		expect(target({ measured: ms(120), advertised: ms(110), frame: ms(20), cover: ms(20) })).toBe(ms(130));
+	});
 });
 
 describe("ringSamples", () => {

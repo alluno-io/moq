@@ -22,7 +22,7 @@ import { AudioBuffer } from "./buffer";
 import { type DecoderConfig, frameDuration, type PlaybackIdentity, packetDuration, playbackIdentity } from "./config";
 import type { Graph, Playback } from "./graph";
 import { Handover } from "./handover";
-import { AUTO_MAX_DELAY, ringHold, target } from "./latency";
+import { AUTO_MAX_DELAY, COVER, ringHold, target } from "./latency";
 import { Order } from "./order";
 // A blob: URL, or a hosted file when assets() is set; see vite-plugin-worklet.
 import RenderWorklet from "./render-worklet.ts?worklet";
@@ -190,12 +190,14 @@ export class Decoder {
 		const playout = this.#signals.computed((effect) => {
 			const measured = effect.get(this.#measured);
 			if (measured === undefined) return undefined;
-			const delay = effect.get(this.sync.out.buffered) ? effect.get(this.source.out.config)?.delay : undefined;
+			const buffered = effect.get(this.sync.out.buffered);
+			const delay = buffered ? effect.get(this.source.out.config)?.delay : undefined;
 			return target({
 				measured,
 				advertised: effect.get(this.source.out.jitter),
 				frame: effect.get(this.#frame),
 				delay: delay !== undefined ? Milli(delay) : undefined,
+				cover: buffered ? undefined : COVER,
 			});
 		});
 		const startup = this.#signals.computed((effect) => {
