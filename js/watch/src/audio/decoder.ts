@@ -399,9 +399,6 @@ export class Decoder {
 		const ring = effect.get(this.#ring);
 		if (!ring) return;
 
-		// A rise parks playback until the queued media covers the new target, which is what keeps
-		// audio in step with video. The measured target moves a bucket at a time, and a rise the
-		// buffered slack already covers costs no silence at all.
 		ring.setLatency(effect.get(this.sync.out.delay));
 	}
 

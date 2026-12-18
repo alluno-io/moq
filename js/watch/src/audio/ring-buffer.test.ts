@@ -31,6 +31,36 @@ function write(
 	buffer.write(Micro.fromMilli(timestamp), data);
 }
 
+const PERIOD = 10;
+
+function wave(n: number): number {
+	return Math.sin((2 * Math.PI * n) / PERIOD);
+}
+
+function tone(start: number, count: number): Float32Array {
+	return Float32Array.from({ length: count }, (_, i) => wave(start + i));
+}
+
+const STEEPEST = Math.max(
+	...Array.from({ length: PERIOD }, (_, n) => Math.abs(Math.fround(wave(n + 1)) - Math.fround(wave(n)))),
+);
+
+function steepest(samples: number[]): number {
+	let top = 0;
+	for (let i = 1; i < samples.length; i++) top = Math.max(top, Math.abs(samples[i] - samples[i - 1]));
+	return top;
+}
+
+function live(buffer: AudioRingBuffer, from: number, steps: number): number[] {
+	const heard: number[] = [];
+	for (let i = 0; i < steps; i++) {
+		const at = from + i * 20;
+		buffer.write(Micro.fromMilli(at as Milli), [tone(at, 20)]);
+		heard.push(...read(buffer, 20, 1)[0]);
+	}
+	return heard;
+}
+
 describe("initialization", () => {
 	it("should initialize with valid parameters", () => {
 		const buffer = new AudioRingBuffer({ rate: 48000, channels: 2, latency: 100 as Milli });
@@ -210,25 +240,24 @@ describe("reading data", () => {
 		}
 	});
 
-	it("should handle partial reads", () => {
+	it("covers a read past what it holds from the audio before it, and stalls", () => {
 		const buffer = new AudioRingBuffer({ rate: 1000, channels: 2, latency: 100 as Milli });
 
-		// Exit stalled mode by filling the buffer
 		write(buffer, 0 as Milli, 100, { channels: 2, value: 0.0 });
 		expect(buffer.stalled).toBe(false);
-
-		// Read some to make room (readIndex at 80)
 		read(buffer, 80, 2);
 
-		// Write 20 samples
 		write(buffer, 100 as Milli, 20, { channels: 2, value: 1.0 });
-		expect(buffer.length).toBe(40); // 120 - 80
+		expect(buffer.length).toBe(40);
 
-		// Try to read 50 samples (only 40 available)
 		const output = read(buffer, 50, 2);
-
-		expect(output[0].length).toBe(40);
+		expect(output[0].length).toBe(50);
+		expect([...output[1].slice(20, 40)]).toEqual(Array(20).fill(1));
+		expect([...output[1].slice(40)]).toEqual(Array(10).fill(1));
 		expect(buffer.length).toBe(0);
+		expect(buffer.stalled).toBe(true);
+		expect(buffer.underruns).toBe(1);
+		expect(buffer.concealed).toBe(10);
 	});
 
 	it("should return 0 when no data available", () => {
@@ -269,41 +298,42 @@ describe("stall behavior", () => {
 
 describe("ring buffer wrapping", () => {
 	it("should wrap around when buffer is full", () => {
-		// 100 sample target, so 200 samples of capacity.
 		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 100 as Milli });
+		write(buffer, 0 as Milli, 100, { channels: 1, value: 0.5 });
+		read(buffer, 100, 1);
 
-		// Fill to the target
+		for (let t = 100; t < 2 * buffer.capacity; t += 100) {
+			write(buffer, t as Milli, 100, { channels: 1, value: t / 10_000 });
+			expect([...read(buffer, 100, 1)[0]]).toEqual(Array(100).fill(Math.fround(t / 10_000)));
+		}
+		expect(buffer.underruns).toBe(0);
+		expect(buffer.compressed + buffer.stretched + buffer.skipped).toBe(0);
+	});
+
+	it("tolerates a burst up to the skip band above the target", () => {
+		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 100 as Milli });
 		write(buffer, 0 as Milli, 100, { channels: 1, value: 1.0 });
-		expect(buffer.stalled).toBe(false);
+		read(buffer, 50, 1);
 
-		// Read 50 samples to make room (readIndex at 50)
-		const output1 = read(buffer, 50, 1);
-		expect(output1[0].length).toBe(50);
+		write(buffer, 100 as Milli, 200, { channels: 1, value: 2.0 });
+		expect(buffer.length).toBe(250);
+		expect([...read(buffer, 100, 1)[0]]).toEqual([...Array(50).fill(1), ...Array(50).fill(2)]);
+		expect(buffer.skipped).toBe(0);
+	});
 
-		// Write 50 more samples at timestamp 100 (fills from sample 100-149)
-		write(buffer, 100 as Milli, 50, { channels: 1, value: 2.0 });
+	it("skips a burst past the band back to the target with a crossfade", () => {
+		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 100 as Milli });
+		write(buffer, 0 as Milli, 100, { channels: 1, value: 1.0 });
+		read(buffer, 50, 1);
 
-		// Now we have 100 samples available (50-149)
-		expect(buffer.length).toBe(100);
-
-		// One chunk above the target is tolerated rather than dropped (50-199).
-		write(buffer, 150 as Milli, 50, { channels: 1, value: 3.0 });
-		expect(buffer.length).toBe(150);
-
-		// Past the band: drop back to the target, wrapping abs 200-249 onto slots 0-49.
-		write(buffer, 200 as Milli, 50, { channels: 1, value: 4.0 });
-		expect(buffer.length).toBe(100);
-
-		// Read all 100 samples: abs 150-199 = 3.0, abs 200-249 = 4.0.
-		const output2 = read(buffer, 100, 1);
-		expect(output2[0].length).toBe(100);
-
-		for (let i = 0; i < 50; i++) {
-			expect(output2[0][i]).toBe(3.0);
-		}
-		for (let i = 50; i < 100; i++) {
-			expect(output2[0][i]).toBe(4.0);
-		}
+		for (let t = 100; t < 400; t += 50) write(buffer, t as Milli, 50, { channels: 1, value: 2.0 });
+		const [output] = read(buffer, 20, 1);
+		expect(buffer.skipped).toBe(250);
+		expect(Milli.fromMicro(buffer.timestamp)).toBe(320 as Milli);
+		for (let i = 1; i < 5; i++) expect(output[i]).toBeGreaterThan(output[i - 1]);
+		expect(output[0]).toBeGreaterThan(1);
+		expect(output[4]).toBeLessThan(2);
+		expect([...output.slice(5)]).toEqual(Array(15).fill(2));
 	});
 });
 
@@ -478,53 +508,62 @@ describe("live anchoring", () => {
 	});
 });
 
-describe("re-buffer", () => {
-	it("re-stalls and refills to the target after running dry", () => {
+describe("covering a dry spell", () => {
+	it("repeats the last period, so a tone keeps its shape", () => {
 		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 40 as Milli });
+		buffer.write(Micro(0), [tone(0, 40)]);
+		read(buffer, 40, 1);
 
-		write(buffer, 0 as Milli, 20, { channels: 1, value: 1.0 });
-		write(buffer, 20 as Milli, 20, { channels: 1, value: 1.0 });
-		expect(buffer.stalled).toBe(false);
-
-		// Drain it.
-		expect(read(buffer, 40, 1)[0].length).toBe(40);
-		expect(buffer.length).toBe(0);
-
-		// The next read finds nothing and parks playback rather than handing the worklet a quantum
-		// of silence and trying again on the next one.
-		expect(read(buffer, 20, 1)[0].length).toBe(0);
+		const [output] = read(buffer, 20, 1);
+		for (let i = 0; i < 20; i++) expect(output[i]).toBeCloseTo(wave(40 + i), 5);
 		expect(buffer.stalled).toBe(true);
 		expect(buffer.underruns).toBe(1);
-
-		// A single chunk is not the target, so playback stays parked.
-		write(buffer, 40 as Milli, 20, { channels: 1, value: 2.0 });
-		expect(buffer.stalled).toBe(true);
-		expect(read(buffer, 20, 1)[0].length).toBe(0);
-
-		// Reaching the target resumes it, and nothing buffered in the meantime was lost.
-		write(buffer, 60 as Milli, 20, { channels: 1, value: 2.0 });
-		expect(buffer.stalled).toBe(false);
-		expect(read(buffer, 40, 1)[0].length).toBe(40);
+		expect(buffer.concealed).toBe(20);
 	});
 
-	it("counts a quantum it could only partly fill as an underrun", () => {
+	it("fades a long dry spell out to silence", () => {
 		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 40 as Milli });
+		buffer.write(Micro(0), [tone(0, 40)]);
+		read(buffer, 40, 1);
 
-		write(buffer, 0 as Milli, 20, { channels: 1, value: 1.0 });
-		write(buffer, 20 as Milli, 20, { channels: 1, value: 1.0 });
-		expect(read(buffer, 30, 1)[0].length).toBe(30);
+		const [output] = read(buffer, 100, 1);
+		expect(Math.max(...output.slice(0, 20).map(Math.abs))).toBeGreaterThan(0.9);
+		expect(output.length).toBe(80);
+		expect(read(buffer, 20, 1)[0].length).toBe(0);
+		expect(buffer.underruns).toBe(1);
+	});
 
-		// Ten samples remain against a quantum of twenty: the rest of the quantum is silence, which
-		// is an underrun whether or not a chunk lands before the next read. It is not a stall: a
-		// refill would cost the whole target to cover a gap shorter than one quantum.
-		expect(read(buffer, 20, 1)[0].length).toBe(10);
+	it("rejoins on the next chunk while the cover is audible, playing the audio that arrived late", () => {
+		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 40 as Milli });
+		buffer.write(Micro(0), [tone(0, 40)]);
+		read(buffer, 40, 1);
+		read(buffer, 10, 1);
+
+		buffer.write(Micro.fromMilli(40 as Milli), [tone(40, 20)]);
 		expect(buffer.stalled).toBe(false);
+		const [output] = read(buffer, 20, 1);
+		for (let i = 0; i < 20; i++) expect(output[i]).toBeCloseTo(wave(50 + i), 5);
+		expect(Milli.fromMicro(buffer.timestamp)).toBe(60 as Milli);
 		expect(buffer.underruns).toBe(1);
+		expect(buffer.skipped).toBe(0);
+	});
 
-		// A chunk landing before the next read keeps playback going.
-		write(buffer, 40 as Milli, 20, { channels: 1, value: 2.0 });
-		expect(read(buffer, 20, 1)[0].length).toBe(20);
-		expect(buffer.underruns).toBe(1);
+	it("waits for half the target once the cover has faded, then fades back in", () => {
+		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 100 as Milli });
+		write(buffer, 0 as Milli, 100, { channels: 1, value: 1.0 });
+		read(buffer, 100, 1);
+		read(buffer, 100, 1);
+
+		write(buffer, 100 as Milli, 20, { channels: 1, value: 1.0 });
+		expect(buffer.stalled).toBe(true);
+		expect(read(buffer, 20, 1)[0].length).toBe(0);
+
+		write(buffer, 120 as Milli, 30, { channels: 1, value: 1.0 });
+		expect(buffer.stalled).toBe(false);
+		const [output] = read(buffer, 20, 1);
+		for (let i = 1; i < 5; i++) expect(output[i]).toBeGreaterThan(output[i - 1]);
+		expect(output[0]).toBeGreaterThan(0);
+		expect([...output.slice(5)]).toEqual(Array(15).fill(1));
 	});
 
 	it("does not count an underrun while parked", () => {
@@ -622,29 +661,32 @@ describe("buffered mode", () => {
 });
 
 describe("latency increase", () => {
-	// Video holds a deeper floor on its own, so audio has to park for the difference or it runs
-	// ahead. Flushing instead cost the whole floor in silence for every rise, however small.
-	it("parks a playing ring until the deeper floor refills, keeping what it buffered", () => {
-		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 100 as Milli });
+	it("keeps a playing ring going through a deeper floor and plays slower up to it", () => {
+		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 50 as Milli });
+		buffer.write(Micro(0), [tone(0, 60)]);
+		read(buffer, 20, 1);
 
-		// Fill to the floor so playback starts, then play half of it.
+		buffer.setLatency(100 as Milli);
+		expect(buffer.stalled).toBe(false);
+		const heard = live(buffer, 60, 150);
+		expect(buffer.length + 20).toBeGreaterThanOrEqual(90);
+		expect(buffer.length + 20).toBeLessThanOrEqual(120);
+		expect(buffer.stretched).toBeGreaterThan(0);
+		expect(buffer.underruns).toBe(0);
+		expect(buffer.skipped).toBe(0);
+		expect(steepest(heard)).toBeLessThan(STEEPEST + 1e-3);
+	});
+
+	it("holds a ring that has not played yet until the deeper floor refills", () => {
+		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 100 as Milli });
 		write(buffer, 0 as Milli, 100, { channels: 1, value: 1.0 });
 		expect(buffer.stalled).toBe(false);
-		read(buffer, 50, 1);
 
 		buffer.setLatency(110 as Milli);
 		expect(buffer.stalled).toBe(true);
-		expect(buffer.length).toBe(50);
-
-		// Refilling to the 110-sample floor takes 60 more samples, not the whole floor.
-		write(buffer, 100 as Milli, 59, { channels: 1, value: 2.0 });
-		expect(buffer.stalled).toBe(true);
-		write(buffer, 159 as Milli, 1, { channels: 1, value: 2.0 });
+		write(buffer, 100 as Milli, 10, { channels: 1, value: 2.0 });
 		expect(buffer.stalled).toBe(false);
-
-		// Playback resumes where it parked rather than at the refill.
-		expect(Milli.fromMicro(buffer.timestamp)).toBe(50 as Milli);
-		expect(read(buffer, 1, 1)[0][0]).toBe(1.0);
+		expect(Milli.fromMicro(buffer.timestamp)).toBe(0 as Milli);
 	});
 
 	it("keeps playing through a shallower floor", () => {
@@ -659,7 +701,6 @@ describe("latency increase", () => {
 	it("resumes a refill once a shallower floor is already covered", () => {
 		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 100 as Milli });
 		write(buffer, 0 as Milli, 100, { channels: 1, value: 1.0 });
-		read(buffer, 50, 1);
 
 		buffer.setLatency(110 as Milli);
 		expect(buffer.stalled).toBe(true);
@@ -669,4 +710,72 @@ describe("latency increase", () => {
 		expect(buffer.stalled).toBe(false);
 		expect(read(buffer, 1, 1)[0][0]).toBe(1.0);
 	});
+});
+
+describe("surplus", () => {
+	it("plays a burst above the target down instead of skipping it", () => {
+		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 50 as Milli });
+		buffer.write(Micro(0), [tone(0, 60)]);
+		read(buffer, 20, 1);
+
+		buffer.write(Micro.fromMilli(60 as Milli), [tone(60, 100)]);
+		const heard = live(buffer, 160, 150);
+		expect(buffer.length).toBeGreaterThanOrEqual(30);
+		expect(buffer.length).toBeLessThanOrEqual(70);
+		expect(buffer.compressed).toBeGreaterThan(0);
+		expect(buffer.skipped).toBe(0);
+		expect(buffer.underruns).toBe(0);
+		expect(steepest(heard)).toBeLessThan(STEEPEST + 1e-3);
+	});
+
+	it("leaves a ring sitting on its target alone", () => {
+		const buffer = new AudioRingBuffer({ rate: 1000, channels: 1, latency: 60 as Milli });
+		buffer.write(Micro(0), [tone(0, 60)]);
+		read(buffer, 20, 1);
+		live(buffer, 60, 150);
+		expect(buffer.compressed).toBe(0);
+		expect(buffer.stretched).toBe(0);
+		expect(buffer.concealed).toBe(0);
+	});
+});
+
+it("regression: a late moment longer than the cushion is covered and played down, with no silence, skip or click", () => {
+	const rate = 48000;
+	const chunk = 960;
+	const period = 240;
+	const latency = 60 as Milli;
+	const ring = new AudioRingBuffer({ rate, channels: 1, latency });
+	const sine = (n: number) => 0.5 * Math.sin((2 * Math.PI * n) / period);
+	const arrivals = Array.from({ length: 250 }, (_, i) => (i >= 100 && i < 104 ? 104 : i) * 20 + 10);
+	const output = [new Float32Array(128)];
+	const step = 0.5 * ((2 * Math.PI) / period) * 1.0001;
+
+	let next = 0;
+	let quiet = 0;
+	let silent = 0;
+	let jump = 0;
+	let last: number | undefined;
+	for (let n = 0; (n * 128 * 1000) / rate < arrivals[arrivals.length - 1]; n++) {
+		const now = (n * 128 * 1000) / rate;
+		while (next < arrivals.length && arrivals[next] <= now) {
+			const data = Float32Array.from({ length: chunk }, (_, i) => sine(next * chunk + i));
+			ring.write(Micro.fromMilli((next * 20) as Milli), [data]);
+			next++;
+		}
+		if (ring.read(output) === 0) continue;
+		for (const value of output[0]) {
+			quiet = Math.abs(value) < 1e-3 ? quiet + 1 : 0;
+			silent = Math.max(silent, quiet);
+			if (last !== undefined) jump = Math.max(jump, Math.abs(value - last));
+			last = value;
+		}
+	}
+
+	expect(ring.underruns).toBe(1);
+	expect(ring.concealed).toBeGreaterThan(0);
+	expect(ring.skipped).toBe(0);
+	expect(ring.compressed).toBeGreaterThan(0);
+	expect(silent).toBeLessThan(4);
+	expect(jump).toBeLessThan(2 * step);
+	expect(ring.length).toBeLessThanOrEqual(Math.ceil((rate * (latency + 20)) / 1000));
 });

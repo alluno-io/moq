@@ -177,8 +177,9 @@ them; nothing is retained without an open handle.
 
 ## Buffered playback
 
-By default the player minimizes latency: it skips ahead whenever media piles
-up past the delay. Content produced faster than real time, such as a TTS
+By default the player minimizes latency: when media piles up past the delay,
+its sound plays slightly faster until it is back, and skips ahead only when far
+behind. Content produced faster than real time, such as a TTS
 response emitted in one burst with future timestamps, wants the opposite. Set
 `buffer` to how far ahead it may run and it plays through at the encoded pace:
 

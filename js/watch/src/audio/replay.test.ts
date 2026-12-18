@@ -20,15 +20,15 @@ function paced(seconds: number, lateness: (i: number) => number): Arrival[] {
 const observed = (seconds: number) => seconds * 1000 + 20;
 
 /**
- * Quanta that came back short or empty once the ring had first played. A ring that runs dry
- * re-stalls until it refills, and that refill is silence too.
+ * Quanta the ring could not fill from received audio once it had first played: it ran dry and
+ * covered the gap until media arrived, or it played a hole nothing filled.
  */
 async function underruns(trace: Arrival[], options: Options): Promise<number> {
 	let started = false;
 	let short = 0;
-	for await (const { output } of replay(trace, options)) {
+	for await (const { output, stalled } of replay(trace, options)) {
 		const filled = output.findLastIndex((v) => v !== 0) + 1;
-		if (started && filled < QUANTUM) short++;
+		if (started && (stalled || filled < QUANTUM)) short++;
 		if (filled > 0) started = true;
 	}
 	return short;
@@ -56,7 +56,7 @@ describe("replay", () => {
 		const trace = paced(10, (i) => 30 + (4 - (i % 5)) * 20);
 		expect(
 			await underruns(trace, { rate: RATE, config: CONFIG, delay: Milli(40), duration: observed(10) }),
-		).toBeGreaterThan(50);
+		).toBeGreaterThan(20);
 		expect(
 			await underruns(trace, {
 				rate: RATE,
@@ -206,15 +206,19 @@ describe("recorded frame durations", () => {
 
 	it("plays a single packet for its recorded duration", async () => {
 		const trace = [{ at: 0, timestamp: 0, group: 0, duration: 20 }];
-		let heard = 0;
-		for await (const { output } of replay(trace, {
+		let played = 0;
+		let tail = 1;
+		for await (const { output, timestamp } of replay(trace, {
 			rate: RATE,
 			config: CONFIG,
 			delay: Milli(20),
-			duration: 100,
-		}))
-			heard += output.filter((sample) => sample !== 0).length;
-		expect(heard).toBe(960);
+			duration: 300,
+		})) {
+			played = timestamp;
+			tail = output.at(-1) ?? 1;
+		}
+		expect(played).toBe(20);
+		expect(tail).toBe(0);
 	});
 });
 
