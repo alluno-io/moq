@@ -133,9 +133,9 @@ function build(latencyMs: number): AudioRingBuffer {
 }
 
 interface Result {
-	/** Quanta rendered short of a full block after the warmup, i.e. audible underruns. */
+	/** Times the ring ran dry after the warmup. */
 	underruns: number;
-	/** Samples inserted after the warmup that were never played: skipped or overflow-dropped. */
+	/** Samples the ring threw away after the warmup. */
 	skipped: number;
 }
 
@@ -149,32 +149,20 @@ function replay(ring: AudioRingBuffer, t: Arrival[], warmupMs: number): Result {
 	const end = t[t.length - 1].arrival;
 
 	let next = 0;
-	let played = 0;
-	let inserted = 0;
-	let short = 0;
-	let started = false;
-	let mark: { played: number; inserted: number; buffered: number; short: number } | undefined;
+	let mark: Result | undefined;
 
 	for (let now = 0; now < end; now += step) {
 		while (next < t.length && t[next].arrival <= now) {
 			ring.write(Micro.fromMilli(t[next].media as Milli), [new Float32Array(CHUNK).fill(0.5)]);
-			inserted += CHUNK;
 			next++;
 		}
 
-		const count = ring.read(output);
-		played += count;
-		if (started && count < QUANTUM) short++;
-		if (count > 0) started = true;
-
-		if (now >= warmupMs && !mark) mark = { played, inserted, buffered: ring.length, short };
+		ring.read(output);
+		if (now >= warmupMs && !mark) mark = { underruns: ring.underruns, skipped: ring.skipped };
 	}
 
-	const from = mark ?? { played, inserted, buffered: ring.length, short };
-	return {
-		underruns: short - from.short,
-		skipped: inserted - from.inserted - (played - from.played) - (ring.length - from.buffered),
-	};
+	const from = mark ?? { underruns: ring.underruns, skipped: ring.skipped };
+	return { underruns: ring.underruns - from.underruns, skipped: ring.skipped - from.skipped };
 }
 
 describe("ring replay", () => {
@@ -199,13 +187,12 @@ describe("ring replay", () => {
 		expect(replay(build(await settled(t)), t, 2000)).toEqual({ underruns: 0, skipped: 0 });
 	});
 
-	it("underruns constantly when the target ignores the arrival spread", () => {
+	it("keeps running dry when the target ignores the arrival spread", () => {
 		// 46ms is what the round-trip formula produced on the connection this was measured on: it
 		// describes the network and says nothing about a sender that flushes five frames at once.
 		const t = trace(600, 5, 5);
 		const result = replay(build(46), t, 2000);
-		expect(result.underruns).toBeGreaterThan(100);
-		expect(result.skipped).toBeGreaterThan(10 * CHUNK);
+		expect(result.underruns).toBeGreaterThan(10);
 	});
 });
 

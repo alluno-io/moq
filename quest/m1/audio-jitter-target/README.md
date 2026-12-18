@@ -11,9 +11,8 @@ at once got a target far too shallow to play through the next flush. One
 written algorithm, cited by both implementations, produces the same target from
 the same arrival trace.
 
-Boundaries: convergence still uses skip-ahead and silence, so playing slightly
-faster or slower to converge stays [Time
-stretch](/quest/m2/watch-audio-time-stretch.md). No packet loss concealment.
+Boundaries: the live ring converges to the target by playing slightly faster
+or slower, and covers a dry spell from the audio before it.
 Video keeps its own target; making the audio playhead the clock is [A/V
 clock](/quest/m1/av-clock.md).
 
@@ -42,7 +41,3 @@ native playback against its budgets.
 ## Closes
 
 - [#2812](https://github.com/moq-dev/moq/issues/2812) - the iOS stutter report the same estimator fixes
-
-## Related
-
-- [Time stretch](/quest/m2/watch-audio-time-stretch.md) - inaudible convergence, on top of this

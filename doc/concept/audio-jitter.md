@@ -238,16 +238,16 @@ tenth of the weight, the prior is spent within about a dozen of them, and the
 corpus's evenly paced trace converges in five seconds. From then on every
 observation takes `1 - FORGET`, which is the update above.
 
-The cap keeps one interval from raising the target only to drop it again.
-NetEq instead ramps the forget factor itself, `count / (count + 2)`, which
-reaches `FORGET` after about a minute and until then decays old evidence as
-fast as the prior. On a bursty AAC path that let one late flush 6 s in carry
-14% of the histogram, raising the target by about 300 ms, and forgot it within
-5 s: playback parked to refill on the rise, skipped as much buffered audio on
-the fall, and stalled again on the next late flush. Under the cap a lone
-observation holds at most `FRESH_MAX`, twice the 95th percentile's tail, so it
-moves the target only while the prior has weight left, and for at most one
-20 s half-life.
+The cap keeps one interval from raising the target only to drop it again. NetEq
+instead ramps the forget factor itself, `count / (count + 2)`, which reaches
+`FORGET` after about a minute and until then decays old evidence as fast as the
+prior. On a bursty AAC path that let one late flush 6 s in carry 14% of the
+histogram, raising the target by about 300 ms, and forgot it within 5 s:
+playback slowed to rebuild the target on the rise, sped through as much
+buffered audio on the fall, and stalled again on the next late flush. Under the
+cap a lone observation holds at most `FRESH_MAX`, twice the 95th percentile's
+tail, so it moves the target only while the prior has weight left, and for at
+most one 20 s half-life.
 
 ### Reading the target
 
@@ -377,8 +377,8 @@ such as the new name a codec change publishes under, continues the outgoing
 track's histogram, prior weight included, instead of starting over. The path's
 arrivals did not change with the name; a track on another path starts from the prior.
 Restarting would drop the target to the cold-start 100 ms at the switch, then
-raise it as the lateness is relearned, and the playout follows both moves:
-buffered audio is skipped on the drop and playback parks on each rise. Only the
+raise it as the lateness is relearned, and the playout follows both moves: it
+plays faster through the drop and slower through each rise. Only the
 reference window restarts, so the new track's frames are measured against its
 own fastest. Its opening backlog would read as seconds late against the old
 track's arrivals.
