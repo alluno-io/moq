@@ -302,6 +302,31 @@ browser that is the worklet quantum; natively it is the backend's device period.
 Each side sizes its own, above the shared target, and neither is this page's
 business.
 
+### What a player that covers late audio takes off
+
+The browser's live ring covers a dry spell from the audio before it: it repeats
+the period that matches best and fades out, then blends into the late audio
+when it lands. A frame up to one bucket later than the target therefore costs
+no silence, so that player takes `COVER`, one bucket, off the measured term,
+never below one bucket:
+
+```
+measured = max(min(measured, BUCKET), measured - COVER)
+```
+
+The advertised floor and the frame are applied after it, unchanged. Like the
+render slack, this belongs to the player, not to this page: the corpus holds
+the target before it, and a player without the cover, such as the native one,
+uses that target as it is.
+
+One bucket is what the replays support. Over the recorded traces and synthetic
+paths with steady jitter or late moments of 100 to 240 ms every 4 to 30 s, it
+took 14 to 20 ms off the target, added no dry spell longer than 40 ms, and left
+at most 15 ms of silence a minute. Two buckets took up to twice that off but
+added two to three such spells a minute on the spikier paths, and reading a
+lower quantile instead (0.90, 0.85) cut more on some paths at the cost of many
+more.
+
 ## The advertised flush span, and how it composes
 
 A hang rendition may advertise `jitter`: the largest span of media the
