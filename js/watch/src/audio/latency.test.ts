@@ -26,7 +26,13 @@ describe("target", () => {
 		expect(target({ measured: ms(120), frame: ms(20), cover: ms(20) })).toBe(ms(120));
 		expect(target({ measured: ms(20), frame: ms(20), cover: ms(20) })).toBe(ms(40));
 		expect(target({ measured: ms(30), frame: ms(20), cover: ms(20) })).toBe(ms(40));
-		expect(target({ measured: ms(120), advertised: ms(110), frame: ms(20), cover: ms(20) })).toBe(ms(130));
+	});
+
+	it("regression: the cover never takes the measured term below the advertised span plus one bucket", () => {
+		expect(target({ measured: ms(40), advertised: ms(27), frame: ms(10), cover: ms(20) })).toBe(ms(50));
+		expect(target({ measured: ms(120), advertised: ms(110), frame: ms(20), cover: ms(20) })).toBe(ms(140));
+		expect(target({ measured: ms(100), advertised: ms(27), frame: ms(10), cover: ms(20) })).toBe(ms(90));
+		expect(target({ measured: ms(20), advertised: ms(27), frame: ms(10), cover: ms(20) })).toBe(ms(37));
 	});
 });
 

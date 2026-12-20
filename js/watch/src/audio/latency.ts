@@ -10,7 +10,10 @@ export interface Target {
 	frame?: Milli;
 	/** The catalog `delay`: how far this rendition trails the broadcast's others, if any. */
 	delay?: Milli;
-	/** How much of a late arrival the player covers without waiting for it, taken off the measured term. */
+	/**
+	 * How much of a late arrival the player covers without waiting for it, taken off the measured term
+	 * down to one bucket above the advertised span.
+	 */
 	cover?: Milli;
 }
 
@@ -19,13 +22,18 @@ export interface Target {
  * the rendition's catalog delay.
  *
  * The advertised span is a floor rather than an addend, because the receiver's measurement already
- * contains the publisher's batching. The catalog delay is an addend, because the measurement is
- * taken against the track's own fastest frame and cancels any offset between tracks. See
- * doc/concept/audio-jitter.md.
+ * contains the publisher's batching. A cover comes off the measured term only down to one bucket
+ * above that span, because a publisher that batches is that late every batch and the cover is for
+ * rarer lateness. The catalog delay is an addend, because the measurement is taken against the
+ * track's own fastest frame and cancels any offset between tracks. See doc/concept/audio-jitter.md.
  */
 export function target(props: Target): Milli {
-	const measured = Math.max(Math.min(props.measured, BUCKET), props.measured - (props.cover ?? Milli.zero));
-	const floored = Math.max(measured, props.advertised ?? Milli.zero);
+	const advertised = props.advertised ?? Milli.zero;
+	const measured = Math.max(
+		Math.min(props.measured, BUCKET + advertised),
+		props.measured - (props.cover ?? Milli.zero),
+	);
+	const floored = Math.max(measured, advertised);
 	return Milli(floored + (props.frame ?? Milli.zero) + (props.delay ?? Milli.zero));
 }
 
