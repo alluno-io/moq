@@ -308,10 +308,10 @@ The browser's live ring covers a dry spell from the audio before it: it repeats
 the period that matches best and fades out, then blends into the late audio
 when it lands. A frame up to one bucket later than the target therefore costs
 no silence, so that player takes `COVER`, one bucket, off the measured term,
-never below one bucket:
+never below one bucket above the advertised span:
 
 ```
-measured = max(min(measured, BUCKET), measured - COVER)
+measured = max(min(measured, BUCKET + advertised), measured - COVER)
 ```
 
 The advertised floor and the frame are applied after it, unchanged. Like the
@@ -326,6 +326,21 @@ at most 15 ms of silence a minute. Two buckets took up to twice that off but
 added two to three such spells a minute on the spikier paths, and reading a
 lower quantile instead (0.90, 0.85) cut more on some paths at the cost of many
 more.
+
+The cover is for lateness that is rare, which is what those paths had. A
+publisher that advertises a span is that late every batch, so below one bucket
+above the span the late moments the cover would take come every batch, and
+covering them repeats a period every batch. A rendition that advertises nothing
+keeps the one-bucket floor. A macOS screen-capture host shows the difference:
+Opus in 10 ms frames, advertised at 26 to 27 ms, reaching a viewer over Wi-Fi 26
+to 31 ms behind the fastest frame at the 95th to 99th percentile. The measured
+term read 40, so the cover left the 27 ms floor plus the frame, and with the
+picture decoded in the same worker the ring ran dry 23 to 143 times a minute and
+skipped 260 to 660 ms of audio a minute. Floored one bucket above the span, the
+same rows ran dry 0 to 8 times a minute and skipped 24 to 164 ms, at the same
+delay heard. The same arrivals replayed with instant decoding never ran dry at
+either target, so the difference is slack for the decode's own lateness, which
+the measured term does not see.
 
 ## The advertised flush span, and how it composes
 
