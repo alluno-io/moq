@@ -868,3 +868,10 @@ fn config_refuses_what_acme_cannot_serve() {
 		assert!(err.contains(expected), "{expected}: {err}");
 	}
 }
+
+#[test]
+fn a_time_is_written_in_utc_to_the_second() {
+	let at = Wall::UNIX_EPOCH + Duration::from_millis(1_798_016_287_862);
+	assert_eq!(rfc3339(at), "2026-12-23T08:58:07Z");
+	assert_eq!(rfc3339(Wall::UNIX_EPOCH), "1970-01-01T00:00:00Z");
+}
