@@ -1023,9 +1023,8 @@ ws = false
 		assert_eq!(config.connect.websocket.enabled, Some(true));
 	}
 
-	/// `cache.duration` is an `Option<Duration>` behind plain `humantime_serde`
-	/// (not `humantime_serde::option`), so pin both directions including the
-	/// `None` serialize path, which `provenance_merge_table` never exercises.
+	/// `cache.duration` is an `Option<Duration>`, so pin both directions including
+	/// the `None` serialize path, which `provenance_merge_table` never exercises.
 	#[test]
 	fn cache_duration_serde_round_trip() {
 		let set: cache::Config = toml::from_str(r#"duration = "30s""#).expect("deserialize Some");

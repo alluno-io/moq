@@ -28,7 +28,7 @@ test-support = []
 # The optional public STUN Binding listener (`--stun-bind`).
 stun = ["dep:stun-types"]
 default = ["acme", "cluster-lan", "quic", "websocket", "uds"]
-acme = ["dep:rustls-acme"]
+acme = ["dep:rustls-acme", "dep:time"]
 iroh = ["moq-tokio/iroh"]
 # Discover cluster peers on the LAN with mDNS (`--cluster-lan`).
 cluster-lan = ["moq-tokio/mdns"]
@@ -67,7 +67,6 @@ http-body = "1.0.1"
 # A 1.0 prerelease: the latest stable (0.16) is still on reqwest 0.12 and
 # reqwest-middleware 0.4, while this line matches reqwest 0.13 below.
 http-cache-reqwest = { version = "1.0.0-alpha.6", features = ["manager-moka", "reqwest-middleware", "url-standard"], default-features = false }
-humantime = { workspace = true }
 hyper-util = { workspace = true }
 moq-auth = { workspace = true, features = ["client", "serve"] }
 moq-clock = { workspace = true, features = ["serde"] }
@@ -88,6 +87,7 @@ serde_with = { workspace = true, features = ["json", "base64"] }
 stun-types = { workspace = true, optional = true }
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 thiserror = { workspace = true }
+time = { workspace = true, features = ["formatting"], optional = true }
 tokio = { workspace = true, features = ["full"] }
 tokio-rustls = { workspace = true }
 toml = { workspace = true }

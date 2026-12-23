@@ -24,7 +24,7 @@ use usage_rs::config::{
 };
 
 pub use deprecated::Deprecated;
-pub use duration::Duration;
+pub use duration::{Duration, DurationError};
 
 /// Re-exported because [`Merge`] and [`answer`] use Usage types in their APIs.
 pub use usage_rs;

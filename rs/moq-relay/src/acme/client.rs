@@ -20,6 +20,14 @@ use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
 use rustls_acme::{AcmeState, EventOk, OrderError};
 use url::Url;
 
+/// `at` as an RFC 3339 time in UTC, to the second.
+fn rfc3339(at: Wall) -> String {
+	let since = at.saturating_duration_since(Wall::UNIX_EPOCH);
+	let at = (time::OffsetDateTime::UNIX_EPOCH + since).truncate_to_second();
+	at.format(&time::format_description::well_known::Rfc3339)
+		.unwrap_or_else(|_| at.to_string())
+}
+
 /// How long the first issuance may take by default before startup fails.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
@@ -231,7 +239,7 @@ impl Acme {
 					anyhow::bail!(
 						"no ACME certificate for {} within {}: {last}; the directory validates each domain over TLS-ALPN-01 on port 443, and web.https.listen is {addr}",
 						self.domains,
-						humantime::format_duration(self.timeout),
+						moq_tokio::cli::Duration::from(self.timeout),
 					);
 				}
 			}
@@ -271,7 +279,7 @@ async fn renew(
 		if let Some(resume) = resume {
 			tracing::warn!(
 				%domains,
-				resume = %humantime::format_rfc3339_seconds(resume.into()),
+				resume = %rfc3339(resume),
 				"ACME renewal paused after {FAILURE_LIMIT} failed validations within the hour, short of the directory's limit; still serving the previous certificate"
 			);
 			moq_clock::sleep(resume.saturating_duration_since(moq_clock::wall())).await;
@@ -378,7 +386,7 @@ impl Failures {
 		let retry = failed
 			.first()
 			.map_or(Some(moq_clock::wall()), |oldest| oldest.checked_add(FAILURE_WINDOW))
-			.map(|retry| humantime::format_rfc3339_seconds(retry.into()).to_string())
+			.map(rfc3339)
 			.unwrap_or_else(|| "the supported wall-time range".to_string());
 		let last = last.map(|last| format!("; last error: {last}")).unwrap_or_default();
 		anyhow::anyhow!(
